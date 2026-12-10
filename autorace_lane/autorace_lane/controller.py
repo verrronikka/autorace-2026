@@ -3,6 +3,7 @@ import math
 import cv2
 from cv_bridge import CvBridge, CvBridgeError
 from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
 import numpy as np
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
@@ -14,6 +15,7 @@ from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .detector import LaneDetector
+from .start_brake import Stage, StartBrakeMission, TrafficLight
 
 
 class LaneController(Node):
@@ -62,6 +64,25 @@ class LaneController(Node):
         self.integral = 0.0
         self.angular = 0.0
         self.last_status = None
+        self.mission = None
+        self.odometry = None
+        if self.setting('start_brake_mission', False):
+            self.signal = TrafficLight(
+                self.setting('signal_roi', [0.24, 0.30, 0.40, 0.425]),
+                self.setting('signal_green_low', [42, 150, 175]),
+                self.setting('signal_green_high', [96, 255, 255]),
+                self.setting('signal_min_pixels', 8),
+            )
+            self.mission = StartBrakeMission(
+                green_frames=self.setting('signal_confirm_frames', 3),
+                stop_distance=self.setting('brake_stop_distance', 2.72),
+                hold_seconds=self.setting('brake_hold_seconds', 1.15),
+                approach_distance=self.setting('brake_approach_distance', 0.32),
+                launch_speed=self.setting('approach_speed', 0.11),
+                speed_limit=self.setting('acceleration_speed', 0.30),
+            )
+            self.odom_timeout = self.setting('odom_timeout', 0.4)
+            self.create_subscription(Odometry, '/odom', self.on_odometry, qos_profile_sensor_data)
 
         self.command_publisher = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.status_publisher = self.create_publisher(String, '~/status', 10)
@@ -79,6 +100,12 @@ class LaneController(Node):
         try:
             frame = self.bridge.imgmsg_to_cv2(message, desired_encoding='bgr8')
             result = self.detector.detect(frame)
+            if self.mission and self.mission.stage == Stage.WAIT_GREEN:
+                green = self.signal.is_green(frame)
+                self.mission.observe_light(green, self.image_time.nanoseconds)
+                left, top, right, bottom = self.signal.box(frame)
+                color = (0, 220, 0) if green else (0, 120, 255)
+                cv2.rectangle(result.debug, (left, top), (right, bottom), color, 2)
         except (CvBridgeError, cv2.error, ValueError):
             self.error = None
             return
@@ -91,6 +118,9 @@ class LaneController(Node):
             self.debug_publisher.publish(debug)
         if self.error is not None:
             self.error_publisher.publish(Float32(data=self.error))
+
+    def on_odometry(self, message):
+        self.odometry = message
 
     def on_scan(self, message):
         self.scan = message
@@ -149,27 +179,43 @@ class LaneController(Node):
         self.previous_error = self.error
         return self.angular
 
+    def stop_reason(self, now):
+        if not self.is_fresh(now, self.image_time, self.camera_timeout):
+            return 'camera_stale'
+        lidar = self.lidar_status(now)
+        if lidar is not None:
+            return lidar
+        if self.error is None:
+            return 'lane_lost'
+        if not self.get_parameter('drive_enabled').value:
+            return 'preview'
+        if self.mission and self.mission.stage != Stage.CRUISE:
+            if self.odometry is None or not self.is_fresh(
+                now, Time.from_msg(self.odometry.header.stamp), self.odom_timeout
+            ):
+                return 'odom_stale'
+        return None
+
     def control(self):
         now = self.get_clock().now()
         command = TwistStamped()
         command.header.stamp = now.to_msg()
         command.header.frame_id = self.base_frame
-        if not self.is_fresh(now, self.image_time, self.camera_timeout):
-            status = 'camera_stale'
-        else:
-            status = self.lidar_status(now)
-            if status is None:
-                if self.error is None:
-                    status = 'lane_lost'
-                elif not self.get_parameter('drive_enabled').value:
-                    status = 'preview'
-                else:
-                    status = 'tracking'
-                    scale = 1.0 if self.paired else self.single_edge_scale
-                    command.twist.linear.x = scale * self.speed
-                    command.twist.angular.z = self.steering()
+        status = self.stop_reason(now)
+        speed = 0.0
+        if status is None:
+            if self.mission:
+                status, speed = self.mission.target_speed(self.odometry, now, self.speed)
+            else:
+                status, speed = 'tracking', self.speed
+        elif self.mission:
+            self.mission.interrupt()
 
-        if status != 'tracking':
+        if speed > 0.0:
+            scale = 1.0 if self.paired else self.single_edge_scale
+            command.twist.linear.x = scale * speed
+            command.twist.angular.z = self.steering()
+        else:
             self.previous_stamp = None
             self.previous_error = None
             self.integral = 0.0

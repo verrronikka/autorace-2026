@@ -24,3 +24,16 @@ lane_controller:
     obstacle_range: 0.35
     front_half_angle_deg: 25.0
     base_frame: base_footprint
+
+    # Start the optional PR14 mission from the starting mark on the simulated track.
+    signal_roi: [0.24, 0.30, 0.40, 0.425]
+    signal_green_low: [42, 150, 175]
+    signal_green_high: [96, 255, 255]
+    signal_min_pixels: 8
+    signal_confirm_frames: 3
+    acceleration_speed: 0.30
+    approach_speed: 0.11
+    brake_approach_distance: 0.32
+    brake_stop_distance: 2.72
+    brake_hold_seconds: 1.15
+    odom_timeout: 0.4
