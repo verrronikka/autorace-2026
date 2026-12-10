@@ -1,0 +1,26 @@
+lane_controller:
+  ros__parameters:
+    # All image coordinates are fractions of the frame size.
+    roi_top: 0.445
+    roi_bottom: 0.64
+    sample_row: 0.54
+    horizon: 0.413
+    lane_width_slope: 4.9
+    yellow_low: [15, 100, 120]
+    yellow_high: [40, 255, 255]
+    white_low: [0, 0, 180]
+    white_high: [179, 65, 255]
+
+    linear_speed: 0.14
+    single_edge_speed_scale: 0.65
+    max_angular_speed: 0.85
+    kp: 1.25
+    kd: 0.0
+    ki: 0.0
+    integral_limit: 0.35
+
+    camera_timeout: 0.4
+    scan_timeout: 0.4
+    obstacle_range: 0.35
+    front_half_angle_deg: 25.0
+    base_frame: base_footprint
