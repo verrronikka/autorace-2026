@@ -37,3 +37,4 @@ lane_controller:
     brake_stop_distance: 2.72
     brake_hold_seconds: 1.15
     odom_timeout: 0.4
+    construction_speed: 0.075

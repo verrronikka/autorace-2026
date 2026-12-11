@@ -17,6 +17,7 @@ def generate_launch_description():
         DeclareLaunchArgument('start_simulator', default_value='true'),
         DeclareLaunchArgument('drive', default_value='false'),
         DeclareLaunchArgument('start_brake', default_value='false'),
+        DeclareLaunchArgument('construction', default_value='false'),
         DeclareLaunchArgument('camera_topic', default_value='/camera/image_raw'),
         DeclareLaunchArgument('rviz', default_value='false'),
         DeclareLaunchArgument('gz_args', default_value='-r autorace_2026.sdf'),
@@ -42,6 +43,9 @@ def generate_launch_description():
                 {
                     'use_sim_time': True,
                     'drive_enabled': ParameterValue(LaunchConfiguration('drive'), value_type=bool),
+                    'construction_bypass': ParameterValue(
+                        LaunchConfiguration('construction'), value_type=bool
+                    ),
                     'start_brake_mission': ParameterValue(
                         LaunchConfiguration('start_brake'), value_type=bool
                     ),
