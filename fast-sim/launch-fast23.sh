@@ -17,6 +17,11 @@ trap 'rm -rf -- "$overlay"' EXIT
 cp -rL install/robocar_autorace/. "$overlay/"
 install -m755 "$here/mission.py" "$overlay/lib/robocar_autorace/mission.py"
 install -m644 "$here/params_sim.yaml" "$overlay/share/robocar_autorace/config/params_sim.yaml"
+if [[ "${PAIRED_EDGES:-0}" == 1 ]]; then
+    nodes="$overlay/lib/robocar_autorace"
+    mv "$nodes/perception.py" "$nodes/perception_base.py"
+    install -m755 "$here/paired_edges.py" "$nodes/perception.py"
+fi
 if [[ "${LIDAR_PRIORITY:-0}" == 1 ]]; then
     python3 - "$overlay/share/robocar_autorace/config/params_sim.yaml" <<'PYTHON'
 import sys
@@ -30,7 +35,7 @@ settings["/mission"]["ros__parameters"]["v_blocks"] = 0.12
 path.write_text(yaml.safe_dump(settings, sort_keys=False))
 PYTHON
 fi
-if [[ -n "${BROWN_BLOCK:-}" || "${SLOW_SIM:-0}" == 1 ]]; then
+if [[ -n "${BROWN_BLOCK:-}" || "${SLOW_SIM:-0}" == 1 || -n "${LANE_START:-}" ]]; then
     cp -rL install/robocar_gazebo/. "$overlay/"
 fi
 if [[ "${SLOW_SIM:-0}" == 1 ]]; then
@@ -42,7 +47,25 @@ if [[ -n "${BROWN_BLOCK:-}" ]]; then
 fi
 level="${LEVEL:-4}"
 start_s=0
-if [[ "${BLOCKS_ONLY:-0}" == 1 ]]; then
+effects=true
+if [[ -n "${LANE_START:-}" ]]; then
+    # Controlled straight-line experiment, placed 10 cm to either side.
+    if [[ "${BLOCKS_ONLY:-0}" == 1 ]]; then
+        echo "Choose one test section: LANE_START or BLOCKS_ONLY" >&2
+        exit 1
+    fi
+    case "$LANE_START" in
+        white) x=2.147 ;;
+        yellow) x=1.947 ;;
+        *) echo "LANE_START must be white or yellow" >&2; exit 1 ;;
+    esac
+    start_s=4.68
+    effects=false
+    sed -i "s/^SPAWN = .*/SPAWN = {'x': '$x', 'y': '-0.79', 'z': '0.05', 'yaw': '1.570796'}/" \
+        "$overlay/share/robocar_autorace/launch/sim.launch.py"
+    sed -i 's|<real_time_factor>.*</real_time_factor>|<real_time_factor>0.55</real_time_factor>|' \
+        "$overlay/share/robocar_gazebo/worlds/autorace2026.sdf"
+elif [[ "${BLOCKS_ONLY:-0}" == 1 ]]; then
     # Simulation fixture from the zone test, already facing the three blocks.
     level=2
     start_s=8.33
@@ -58,4 +81,4 @@ path.write_text("".join(lines))
 PYTHON
 fi
 export AMENT_PREFIX_PATH="$overlay:$AMENT_PREFIX_PATH"
-ros2 launch robocar_autorace sim.launch.py level:="$level" start_s:="$start_s" seed:=23 gui:="${GUI:-true}" record:=true snap:=1.0 out_dir:="$HOME/robocar/checks/fast-replays"
+ros2 launch robocar_autorace sim.launch.py level:="$level" start_s:="$start_s" effects:="$effects" seed:=23 gui:="${GUI:-true}" record:=true snap:=1.0 out_dir:="$HOME/robocar/checks/fast-replays"
