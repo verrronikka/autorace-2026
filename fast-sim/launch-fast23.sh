@@ -17,9 +17,45 @@ trap 'rm -rf -- "$overlay"' EXIT
 cp -rL install/robocar_autorace/. "$overlay/"
 install -m755 "$here/mission.py" "$overlay/lib/robocar_autorace/mission.py"
 install -m644 "$here/params_sim.yaml" "$overlay/share/robocar_autorace/config/params_sim.yaml"
-if [[ -n "${BROWN_BLOCK:-}" ]]; then
+if [[ "${LIDAR_PRIORITY:-0}" == 1 ]]; then
+    python3 - "$overlay/share/robocar_autorace/config/params_sim.yaml" <<'PYTHON'
+import sys
+from pathlib import Path
+import yaml
+
+path = Path(sys.argv[1])
+settings = yaml.safe_load(path.read_text())
+settings["/mission"]["ros__parameters"]["block_lidar_priority"] = True
+settings["/mission"]["ros__parameters"]["v_blocks"] = 0.12
+path.write_text(yaml.safe_dump(settings, sort_keys=False))
+PYTHON
+fi
+if [[ -n "${BROWN_BLOCK:-}" || "${SLOW_SIM:-0}" == 1 ]]; then
     cp -rL install/robocar_gazebo/. "$overlay/"
+fi
+if [[ "${SLOW_SIM:-0}" == 1 ]]; then
+    sed -i 's|<real_time_factor>1</real_time_factor>|<real_time_factor>0.45</real_time_factor>|' \
+        "$overlay/share/robocar_gazebo/worlds/autorace2026.sdf"
+fi
+if [[ -n "${BROWN_BLOCK:-}" ]]; then
     python3 "$here/recolour.py" "$overlay/share/robocar_gazebo/models" "$BROWN_BLOCK"
 fi
+level="${LEVEL:-4}"
+start_s=0
+if [[ "${BLOCKS_ONLY:-0}" == 1 ]]; then
+    # Simulation fixture from the zone test, already facing the three blocks.
+    level=2
+    start_s=8.33
+    python3 - "$overlay/share/robocar_autorace/launch/sim.launch.py" <<'PYTHON'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines(keepends=True)
+spawn, = [i for i, line in enumerate(lines) if line.startswith("SPAWN =")]
+lines[spawn] = "SPAWN = {'x': '0.395', 'y': '1.66', 'z': '0.05', 'yaw': '3.141593'}\n"
+path.write_text("".join(lines))
+PYTHON
+fi
 export AMENT_PREFIX_PATH="$overlay:$AMENT_PREFIX_PATH"
-ros2 launch robocar_autorace sim.launch.py level:="${LEVEL:-4}" seed:=23 gui:="${GUI:-true}" record:=true snap:=1.0 out_dir:="$HOME/robocar/checks/fast-replays"
+ros2 launch robocar_autorace sim.launch.py level:="$level" start_s:="$start_s" seed:=23 gui:="${GUI:-true}" record:=true snap:=1.0 out_dir:="$HOME/robocar/checks/fast-replays"

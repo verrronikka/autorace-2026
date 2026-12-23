@@ -87,6 +87,7 @@ class Mission(Node):
             ('look_k', 0.85), ('look_x0', 0.22), ('look_min', 0.28), ('look_max', 0.60),
             ('lane_lost_slow_s', 0.5), ('lane_lost_stop_s', 2.5), ('conf_slow', 0.35),
             ('avoid_offset', 0.09), ('offset_rate', 0.03),
+            ('block_lidar_priority', False),
             ('block_pass_dist', 0.24),           # the robot's centre passes a block this far from its centre
             # construction blocks: the reference path is the lane centre shifted away
             # from every tracked block (cosine blends), followed with a short look-ahead.
@@ -485,6 +486,13 @@ class Mission(Node):
                 feed = (1.41 / 0.74) * v if 0.0 <= phase < 1.0 else 0.0
                 weight = min(0.93, (4.65 - self.s) / 0.50)
                 w = (1 - weight) * w + weight * (feed + 3.0 * wrap(target - self.heading()))
+            # The white front faces can extend a painted edge in the camera.
+            # Limit the turn out of the zigzag until the slalom line is stable.
+            if (self.state == 'LANE' and self.gp('block_lidar_priority')
+                    and self.blocks_trk and 7.6 < self.s < 8.8 and self.slalom is None):
+                course = self.heading() % (2 * math.pi)
+                if 1.4 < course < 2.30:
+                    w = max(w, min(0.55, 2.0 * (2.30 - course)))
             w = max(-self.gp('w_max'), min(self.gp('w_max'), w))
         dv_max = 0.10 if v > self.v_cmd else 0.15          # per 50 ms tick
         dw_max = 0.25
@@ -580,6 +588,20 @@ class Mission(Node):
             L['px'] += 0.15 * (px - L['px'])
             L['py'] += 0.15 * (py - L['py'])
 
+    @staticmethod
+    def vote_block_side(track, eta, stamp):
+        """Remember independent, recent observations in the straight lane frame."""
+        votes = track.setdefault('near_votes', [])
+        votes[:] = [(t, e) for t, e in votes if 0 <= stamp - t <= 0.55]
+        if votes and stamp - votes[-1][0] < 0.07:
+            return
+        if not 0.09 <= abs(eta) <= 0.32:
+            return
+        votes.append((stamp, eta))
+        recent = [e for _, e in votes[-3:]]
+        if len(recent) == 3 and all(e * eta > 0 for e in recent):
+            track['near_eta'] = sorted(recent)[1]
+
     def track_blocks(self):
         """lidar clusters -> block tracks in lane coordinates (s of the block centre,
         side). A block is a narrow box not far from the lane centre, ahead of or beside
@@ -619,9 +641,18 @@ class Mission(Node):
                     # one track per block, matched by s only: a block seen from far can be
                     # on the "wrong" side while the robot swings in the slalom, that must
                     # not make a second, opposite track
-                    hit = next((k for k in self.blocks_trk if abs(k['s'] - sc) < 0.20), None)
+                    candidates = (k for k in self.blocks_trk if abs(k['s'] - sc) < 0.20)
+                    if g('block_lidar_priority'):
+                        # During a sharp turn several tracks may lie within the
+                        # matching radius. Avoid pulling an old track forward.
+                        hit = min((k for k in candidates if abs(k['origin_s'] - sc) < 0.19),
+                                  key=lambda k: abs(k['s'] - sc), default=None)
+                        if hit is None and (xi < 0.10 or len(self.blocks_trk) >= 3):
+                            continue
+                    else:
+                        hit = next(candidates, None)
                     if hit is None:
-                        hit = {'s': sc, 'side': 0.0, 'eta': 0.0, 'w': 0.0, 't': t}
+                        hit = {'s': sc, 'origin_s': sc, 'side': 0.0, 'eta': 0.0, 'w': 0.0, 't': t}
                         self.blocks_trk.append(hit)
                         self.log(f'BLOCK: tracked at s={sc:.2f} m (xi={xi:.2f} eta={eta:+.2f} w={w:.2f}, '
                                  f'robot s={self.s:.2f})')
@@ -632,6 +663,9 @@ class Mission(Node):
                         hit['eta'] = (hit['eta'] * hit['w'] + eta * wt) / (hit['w'] + wt)
                         hit['w'] += wt
                         hit['side'] = math.copysign(1.0, hit['eta']) if abs(hit['eta']) >= 0.08 else 0.0
+                    if (g('block_lidar_priority') and self.slalom is not None
+                            and calm and 0.30 <= xi <= 0.75 and 0.04 <= w <= 0.30):
+                        self.vote_block_side(hit, eta, t)
                     hit['t'] = t
         self.blocks_trk = [k for k in self.blocks_trk
                            if t - k['t'] < float(g('block_keep_s')) and k['s'] > self.s - 0.6]
@@ -652,6 +686,12 @@ class Mission(Node):
             for k in trk:                          # by its place among the three (0.5 m apart): a block
                 idx = int(min(2, max(0, round((k['s'] - s0) / 0.5))))   # already passed drops out of the list
                 k['side'] = pat[idx]
+                if 'near_eta' in k and k['near_eta'] * pat[idx] < 0:
+                    k['side'] = -pat[idx]
+                    k['eta'] = k['near_eta']
+                    if not k.get('override_reported'):
+                        self.log(f"BLOCK: lidar overrides layout at s={k['s']:.2f} m")
+                        k['override_reported'] = True
 
     def block_profile(self, s_la):
         """lateral offset of the reference path at lane coordinate s_la: the lane line
