@@ -1,0 +1,112 @@
+/perception:
+  ros__parameters:
+    image_topic: /camera/image_raw
+    info_topic: /camera/camera_info
+    scan_topic: /scan
+    base_frame: base_footprint
+    camera_frame: camera_optical_frame
+    debug: true
+    debug_rate: 4.0
+    bev_x0: 0.13
+    bev_x1: 1.15
+    bev_half_y: 0.55
+    bev_ppm: 400.0
+    row_x_min: 0.3
+    row_x_max: 1.0
+    land_x_min: 0.2
+    fallback_camera_xyz:
+    - 0.065
+    - -0.00567
+    - 0.103
+    fallback_camera_rpy:
+    - 0.0
+    - 0.2
+    - 0.0
+    fallback_hfov: 2.0071
+    fallback_scan_xyz:
+    - -0.13
+    - 0.0
+    - 0.1135
+    fallback_scan_yaw: 3.14159265
+    beam_mode: red
+/mission:
+  ros__parameters:
+    cmd_topic: /cmd_vel
+    odom_topic: /odom
+    start_mode: auto
+    autostart_delay_s: 3.0
+    v_max: 0.4
+    w_max: 1.8
+    a_lat: 0.3
+    v_cruise: 0.36
+    v_zigzag: 0.21
+    v_blocks: 0.16
+    v_hairpin: 0.19
+    v_hairpin2: 0.17
+    v_parking: 0.14
+    v_barrier: 0.14
+    v_bar_approach: 0.21
+    v_finish: 0.22
+    v_accel: 0.4
+    brake_target_s: 2.8
+    brake_dec: 0.55
+    brake_hold_s: 1.3
+    park_enabled: true
+    lane_gate_psi: 0.9
+    lane_gate_e: 0.5
+    lane_gate_lag_s: 0.3
+    lane_gate_hold_s: 0.25
+    park_speed: 0.14
+    park_spin_rate: 0.68
+    s_park:
+    - 12.15
+    - 14.0
+    park_straight_s: 0.35
+    s_barrier: 16.0
+    s_stop_bar: 16.97
+    finish_overshoot: 0.2
+/sim_adapter:
+  ros__parameters:
+    cmd_in: /cmd_vel
+    cmd_out: /sim/cmd_vel
+    v_max: 0.4
+    w_max: 1.8
+    max_stamp_age: 0.3
+    control_latency_s: 0.0
+    auto_enable: true
+/camera_effects:
+  ros__parameters:
+    enabled: true
+    in_topic: /camera/image_raw_clean
+    out_topic: /camera/image_raw
+    latency_mean_s: 0.045
+    latency_std_s: 0.015
+    latency_spike_prob: 0.03
+    latency_spike_s: 0.16
+    glare_prob: 0.25
+    person_period_s: 18.0
+/sim_judge:
+  ros__parameters:
+    world: autorace2026
+    hold_min_s: 2.5
+    hold_max_s: 6.0
+    barrier_delay_s: 3.5
+    occupied_cell: left
+    blocks: alt
+    seed: -1
+/recorder:
+  ros__parameters:
+    image_topic: /perception/debug_image
+    fallback_image_topic: /camera/image_raw
+    odom_topic: /odom
+    out_dir: ~/autorace_runs
+    fps: 15.0
+    bird_ppm: 120.0
+    start_pose:
+    - -1.525
+    - -1.69
+    - 0.0
+    robot_size:
+    - 0.297
+    - 0.216
+    robot_center_offset: -0.0825
