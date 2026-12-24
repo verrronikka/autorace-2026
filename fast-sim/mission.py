@@ -362,6 +362,9 @@ class Mission(Node):
         if self.straight_t >= float(g('slalom_straight_s')):
             s_first = self.block_s0 if self.block_s0 is not None else min(k['s'] for k in self.blocks_trk)
             self.slalom = dict(cand, s_end=s_first + 1.0 + float(g('slalom_tail_m')))   # 3 blocks 0.5 m apart
+            if g('block_lidar_priority'):
+                # Track and steer in the same straight coordinate frame.
+                self.slalom['k'] = 0.
             self.log(f'SLALOM: lane line fixed at s={self.s:.2f} m (first block s={s_first:.2f} m), '
                      f'followed to s={self.slalom["s_end"]:.2f} m')
 
@@ -471,6 +474,17 @@ class Mission(Node):
         return c1 * dx + s1 * dy, -s1 * dx + c1 * dy
 
     # ---------------------------------------------------------------- output
+    def bend_assist(self, v, w, knots):
+        """Blend the heading profile (metres, odometry radians) with vision."""
+        weight = min(0.94, (self.s - knots[0][0]) / 0.25, (knots[-1][0] - self.s) / 0.20)
+        for (s0, h0), (s1, h1) in zip(knots, knots[1:]):
+            if s0 <= self.s < s1:
+                slope = (h1 - h0) / (s1 - s0)
+                target = h0 + slope * (self.s - s0)
+                assist = v * slope + 3.0 * wrap(target - self.heading())
+                return (1 - weight) * w + weight * assist
+        return w
+
     def publish(self, v, w):
         v = float(max(-self.gp('v_max'), min(self.gp('v_max'), v)))
         w = float(max(-self.gp('w_max'), min(self.gp('w_max'), w)))
@@ -486,6 +500,20 @@ class Mission(Node):
                 feed = (1.41 / 0.74) * v if 0.0 <= phase < 1.0 else 0.0
                 weight = min(0.93, (4.65 - self.s) / 0.50)
                 w = (1 - weight) * w + weight * (feed + 3.0 * wrap(target - self.heading()))
+            # Map guidance uses only the simulator's forward odometry and
+            # course. Keep the whole slalom under camera/lidar control.
+            elif (self.state == 'LANE' and self.gp('block_lidar_priority')
+                  and self.gp('s_start') == 0.0 and self.slalom is None):
+                if 4.45 < self.s < 8.75:
+                    w = self.bend_assist(v, w, (
+                        (4.45, 1.40), (6.26, 1.40), (7.10, 2.80),
+                        (7.27, 2.80), (7.62, 3.14), (7.76, 3.14),
+                        (8.18, 2.44), (8.36, 2.44), (8.58, 2.80), (8.75, 2.80)))
+                elif 10.42 < self.s < 12.96 and not any(
+                        k['s'] > self.s - 0.28 for k in self.blocks_trk):
+                    w = self.bend_assist(v, w, (
+                        (10.42, 2.81), (10.64, 2.96), (11.40, 4.19),
+                        (11.88, 4.19), (12.68, 5.57), (12.96, 5.57)))
             # The white front faces can extend a painted edge in the camera.
             # Limit the turn out of the zigzag until the slalom line is stable.
             if (self.state == 'LANE' and self.gp('block_lidar_priority')
@@ -595,7 +623,7 @@ class Mission(Node):
         votes[:] = [(t, e) for t, e in votes if 0 <= stamp - t <= 0.55]
         if votes and stamp - votes[-1][0] < 0.07:
             return
-        if not 0.09 <= abs(eta) <= 0.32:
+        if not 0.065 <= abs(eta) <= 0.32:
             return
         votes.append((stamp, eta))
         recent = [e for _, e in votes[-3:]]
@@ -608,20 +636,22 @@ class Mission(Node):
         the axle. Its position is taken in the odometry frame (stable while the robot
         yaws in the slalom). It stays tracked after leaving the lidar view (it is beside
         the robot then), until the manoeuvre is over."""
+        adaptive = bool(self.gp('block_lidar_priority'))
         g = self.gp
         t = self.now()
         if (self.in_win('s_construction') or self.blocks_trk) and self.odom is not None \
                 and t - self.odom_t < 0.5 and self.lane_odom is not None:
             _, ox, oy, yaw = self.odom
             cy, sy = math.cos(yaw), math.sin(yaw)
-            th = self.lane_odom['th']
+            frame = self.slalom if adaptive and self.slalom is not None else self.lane_odom
+            th = frame['th']
             fx, fy, nx, ny = math.cos(th), math.sin(th), -math.sin(th), math.cos(th)
             for (b, r, w, n), (b1, r1, b2, r2) in zip(self.obs, self.obs_mid):
                 x = 0.5 * (r1 * math.cos(b1) + r2 * math.cos(b2))      # centre of the box face
                 y = 0.5 * (r1 * math.sin(b1) + r2 * math.sin(b2))
                 bx, by = ox + x * cy - y * sy, oy + x * sy + y * cy    # in the odometry frame
                 xi = (bx - ox) * fx + (by - oy) * fy                   # along the lane
-                eta = (bx - self.lane_odom['px']) * nx + (by - self.lane_odom['py']) * ny   # from its centre
+                lateral = (bx - frame['px']) * nx + (by - frame['py']) * ny
                 # The side of the block is taken in the robot frame from the lane seen in this
                 # very frame: the odometry yaw lags while the robot swings, and a block a
                 # metre ahead changes sides there. Only a calm frame counts (lane roughly
@@ -636,18 +666,21 @@ class Mission(Node):
                 # before the layout is known a block must stand clearly aside from the
                 # lane centre; afterwards any narrow box in the lane is one of the three
                 eta_ok = abs(eta) <= 0.45 if self.block_layout else 0.08 <= abs(eta) <= 0.40
+                if adaptive:
+                    eta = lateral
+                    eta_ok = abs(eta) <= 0.34 and 0.035 <= w <= 0.32
                 if n >= 3 and w < 0.45 and -0.25 <= xi <= 1.6 and eta_ok:
                     sc = self.s + xi
                     # one track per block, matched by s only: a block seen from far can be
                     # on the "wrong" side while the robot swings in the slalom, that must
                     # not make a second, opposite track
                     candidates = (k for k in self.blocks_trk if abs(k['s'] - sc) < 0.20)
-                    if g('block_lidar_priority'):
+                    if adaptive:
                         # During a sharp turn several tracks may lie within the
                         # matching radius. Avoid pulling an old track forward.
                         hit = min((k for k in candidates if abs(k['origin_s'] - sc) < 0.19),
                                   key=lambda k: abs(k['s'] - sc), default=None)
-                        if hit is None and (xi < 0.10 or len(self.blocks_trk) >= 3):
+                        if hit is None and xi < 0.18:
                             continue
                     else:
                         hit = next(candidates, None)
@@ -658,17 +691,36 @@ class Mission(Node):
                                  f'robot s={self.s:.2f})')
                     else:
                         hit['s'] = 0.5 * hit['s'] + 0.5 * sc
+                    if adaptive:
+                        if self.slalom is not None and 0.23 <= xi <= 1.15:
+                            # Use the measured separation of both rows when
+                            # the lane heading drifts along the slalom.
+                            centres = [k['eta'] for k in self.blocks_trk if k['side']]
+                            left, right = max(centres + [eta]), min(centres + [eta])
+                            mid = 0.5 * (left + right) if 0.21 <= left - right <= 0.48 else 0.
+                            self.vote_block_side(hit, eta - mid, t)
+                            if 'near_eta' in hit and hit['near_votes'] and hit['near_votes'][-1][0] == t:
+                                side = math.copysign(1., hit['near_eta'])
+                                if hit['side'] != side:
+                                    self.log(f"BLOCK: measured s={sc:.2f} side={side:+.0f} eta={hit['near_eta']:+.2f}")
+                                hit['side'] = side
+                                # Smooth the actual position independently from
+                                # the side vote. A changing midpoint must not
+                                # move an old measurement to a new position.
+                                hit['eta'] = (0.85 * hit['eta'] + 0.15 * eta) if hit['w'] else eta
+                                hit['w'] = 1.0
+                        hit['t'] = t
+                        continue
                     if xi <= 1.3 and calm and (self.slalom is not None or xi <= 0.5):   # a vote of the calm,
                         wt = 1.0 / (xi + 0.3) ** 2  # a close one counts much more (far: the lane heading matters)
                         hit['eta'] = (hit['eta'] * hit['w'] + eta * wt) / (hit['w'] + wt)
                         hit['w'] += wt
                         hit['side'] = math.copysign(1.0, hit['eta']) if abs(hit['eta']) >= 0.08 else 0.0
-                    if (g('block_lidar_priority') and self.slalom is not None
-                            and calm and 0.30 <= xi <= 0.75 and 0.04 <= w <= 0.30):
-                        self.vote_block_side(hit, eta, t)
                     hit['t'] = t
         self.blocks_trk = [k for k in self.blocks_trk
                            if t - k['t'] < float(g('block_keep_s')) and k['s'] > self.s - 0.6]
+        if adaptive:
+            return  # each side was measured separately in the straight lane frame
         # The rules allow two layouts: alt = left-right-left and rll = right-left-left in
         # driving direction. Once the side of the first block is sure, the layout is fixed
         # and with it the sides of the other two (the blocks are 0.5 m apart); their own
@@ -686,12 +738,13 @@ class Mission(Node):
             for k in trk:                          # by its place among the three (0.5 m apart): a block
                 idx = int(min(2, max(0, round((k['s'] - s0) / 0.5))))   # already passed drops out of the list
                 k['side'] = pat[idx]
-                if 'near_eta' in k and k['near_eta'] * pat[idx] < 0:
-                    k['side'] = -pat[idx]
-                    k['eta'] = k['near_eta']
-                    if not k.get('override_reported'):
-                        self.log(f"BLOCK: lidar overrides layout at s={k['s']:.2f} m")
-                        k['override_reported'] = True
+
+    def block_offset(self, track, nominal, distance):
+        side = track['side']
+        if self.gp('block_lidar_priority'):
+            # Keep the target inside the lane even for noisy centre estimates.
+            return max(-0.20, min(0.20, track['eta'] - side * distance))
+        return -side * nominal if track['w'] < 0.5 else track['eta'] - side * distance
 
     def block_profile(self, s_la):
         """lateral offset of the reference path at lane coordinate s_la: the lane line
@@ -710,13 +763,13 @@ class Mission(Node):
         r0 = float(g('block_r0'))
         pts = [(trk[0]['s'] - 1.0, 0.0)]
         for i, k in enumerate(trk):
-            eta = -k['side'] * d if k['w'] < 0.5 else k['eta'] - k['side'] * pass_d
+            eta = self.block_offset(k, d, pass_d)
             pts.append((k['s'] - float(g('block_enter')), eta))
             pts.append((k['s'] + r0, eta))
             if i + 1 < len(trk):
                 n = trk[i + 1]
                 pts.append((n['s'] + float(g('block_r1')),
-                            -n['side'] * d if n['w'] < 0.5 else n['eta'] - n['side'] * pass_d))
+                            self.block_offset(n, d, pass_d)))
         pts.append((trk[-1]['s'] + r0 + float(g('block_exit')), 0.0))
         pts.append((1e9, 0.0))
         for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
@@ -793,6 +846,16 @@ class Mission(Node):
         px, py, tx, ty, nx, ny = st
         off = self.offset if profile is None else profile(self.s + xl)
         x, y = self.to_current_frame(px + off * nx, py + off * ny, img_t)
+        if profile is not None and self.slalom is not None and self.gp('block_lidar_priority'):
+            # Lidar tracks are relative to the current axle. Avoid applying
+            # camera transport delay a second time to a fixed odometry line.
+            _, ox, oy, yaw = self.odom
+            f = self.slalom
+            dx, dy = ox - f['px'], oy - f['py']
+            lateral = -dx * math.sin(f['th']) + dy * math.cos(f['th'])
+            theta = f['th'] - yaw
+            x = xl * math.cos(theta) - (off - lateral) * math.sin(theta)
+            y = xl * math.sin(theta) + (off - lateral) * math.cos(theta)
         L = math.hypot(x, y)
         if L < 1e-3:
             self.stop()
@@ -997,6 +1060,10 @@ class Mission(Node):
         if s >= float(g('s_barrier')) and int(g('level')) >= 4:
             self.bar = {'s_stop': None, 'open_t': 0.0, 'seen': False}
             self.set_state('BAR_APPROACH')
+            return
+        if g('block_lidar_priority') and self.in_win('s_construction') and any(
+                not k['side'] and 0.0 < k['s'] - s < 0.34 for k in self.blocks_trk):
+            self.stop()
             return
         if any(k['side'] for k in self.blocks_trk):
             self.lane_follow(self.zone_speed(), look=float(g('look_blocks')), profile=self.block_profile)

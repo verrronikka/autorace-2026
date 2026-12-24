@@ -22,6 +22,9 @@ if [[ "${PAIRED_EDGES:-0}" == 1 ]]; then
     mv "$nodes/perception.py" "$nodes/perception_base.py"
     install -m755 "$here/paired_edges.py" "$nodes/perception.py"
 fi
+if [[ -n "${BLOCK_ORDER:-}" || "${BLOCKS_ONLY:-0}" == 1 ]]; then
+    LIDAR_PRIORITY="${LIDAR_PRIORITY:-1}"
+fi
 if [[ "${LIDAR_PRIORITY:-0}" == 1 ]]; then
     python3 - "$overlay/share/robocar_autorace/config/params_sim.yaml" <<'PYTHON'
 import sys
@@ -35,7 +38,7 @@ settings["/mission"]["ros__parameters"]["v_blocks"] = 0.12
 path.write_text(yaml.safe_dump(settings, sort_keys=False))
 PYTHON
 fi
-if [[ -n "${BROWN_BLOCK:-}" || "${SLOW_SIM:-0}" == 1 || -n "${LANE_START:-}" ]]; then
+if [[ -n "${BLOCK_ORDER:-}" || -n "${BROWN_BLOCK:-}" || "${SLOW_SIM:-0}" == 1 || -n "${LANE_START:-}" ]]; then
     cp -rL install/robocar_gazebo/. "$overlay/"
 fi
 if [[ "${SLOW_SIM:-0}" == 1 ]]; then
@@ -44,6 +47,9 @@ if [[ "${SLOW_SIM:-0}" == 1 ]]; then
 fi
 if [[ -n "${BROWN_BLOCK:-}" ]]; then
     python3 "$here/recolour.py" "$overlay/share/robocar_gazebo/models" "$BROWN_BLOCK"
+fi
+if [[ -n "${BLOCK_ORDER:-}" ]]; then
+    python3 "$here/block_scene.py" "$overlay/share/robocar_gazebo" "$BLOCK_ORDER"
 fi
 level="${LEVEL:-4}"
 start_s=0
