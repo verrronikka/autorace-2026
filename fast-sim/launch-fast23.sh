@@ -54,7 +54,21 @@ fi
 level="${LEVEL:-4}"
 start_s=0
 effects=true
-if [[ -n "${LANE_START:-}" ]]; then
+occupied="${OCCUPIED_CELL:-left}"
+unset OCCUPIED_CELL
+case "$occupied" in
+    left|right) ;;
+    *) echo "OCCUPIED_CELL must be left or right" >&2; exit 1 ;;
+esac
+if [[ "${PARK_START:-0}" == 1 ]]; then
+    if [[ -n "${LANE_START:-}" || "${BLOCKS_ONLY:-0}" == 1 ]]; then
+        echo "Choose only one starting section" >&2
+        exit 1
+    fi
+    start_s=12.52
+    sed -i "s/^SPAWN = .*/SPAWN = {'x': '-1.925', 'y': '0.065', 'z': '0.05', 'yaw': '0.0'}/" \
+        "$overlay/share/robocar_autorace/launch/sim.launch.py"
+elif [[ -n "${LANE_START:-}" ]]; then
     # Controlled straight-line experiment, placed 10 cm to either side.
     if [[ "${BLOCKS_ONLY:-0}" == 1 ]]; then
         echo "Choose one test section: LANE_START or BLOCKS_ONLY" >&2
@@ -87,4 +101,4 @@ path.write_text("".join(lines))
 PYTHON
 fi
 export AMENT_PREFIX_PATH="$overlay:$AMENT_PREFIX_PATH"
-ros2 launch robocar_autorace sim.launch.py level:="$level" start_s:="$start_s" effects:="$effects" seed:=23 gui:="${GUI:-true}" record:=true snap:=1.0 out_dir:="$HOME/robocar/checks/fast-replays"
+ros2 launch robocar_autorace sim.launch.py level:="$level" start_s:="$start_s" effects:="$effects" seed:=23 occupied_cell:="$occupied" gui:="${GUI:-true}" record:=true snap:=1.0 out_dir:="$HOME/robocar/checks/fast-replays"

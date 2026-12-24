@@ -41,6 +41,18 @@ def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
 
+def parking_choice(stations, split, spacing):
+    """Classify a stable marker in road coordinates, independent of first sight."""
+    if len(stations) != 3 or not all(math.isfinite(x) for x in stations):
+        return None
+    if max(stations) - min(stations) > 0.10:
+        return None
+    centre = sorted(stations)[1]
+    if abs(centre - split) < 0.065 or abs(centre - split) > spacing:
+        return None
+    return (2, centre + spacing) if centre < split else (1, centre - spacing)
+
+
 def arc_at(c, d):
     """point of lane circle c = (cx, cy, r) at (chord) distance d from the robot
     origin, with its forward tangent and left normal: (px, py, tx, ty, nx, ny)."""
@@ -103,7 +115,8 @@ class Mission(Node):
             ('s_park', [11.4, 14.0]), ('park_lat_offset', -0.04),
             ('park_enter_dist', 0.75), ('park_exit_dist', 0.75), ('park_wait_s', 2.0),
             ('park_spin_rate', 0.55), ('park_speed', 0.08), ('park_cell_dx', 0.548),
-            ('park_marker_split', 0.50),      # marker ahead of the robot when first seen: cell 1 / cell 2
+            ('park_split_s', 13.40),          # odometry station between the two cells
+            ('sim_yaw_scale', 1.125),        # Gazebo turn angle / encoder turn angle
             ('park_timeout_s', 12.0),
             ('park_enabled', True),
             # the ladder (docs/лестница_баллов.md): 0 = stop in the braking zone, 1 = on to the
@@ -162,6 +175,7 @@ class Mission(Node):
         self.lane = None
         self.land = None
         self.light = [0.0, 0.0]
+        self.scan_no = 0
         self.obs = []
         self.obs_mid = []
         self.lane_odom = None                       # lane direction + a centre point in the odometry frame (smoothed)
@@ -365,6 +379,13 @@ class Mission(Node):
             if g('block_lidar_priority'):
                 # Track and steer in the same straight coordinate frame.
                 self.slalom['k'] = 0.
+                if g('s_start') == 0.0 and self.yaw_ref is not None:
+                    # The construction straight is parallel to the starting
+                    # lane in reverse. A tilted camera fit can put the last
+                    # block on the wrong side of an extrapolated centreline.
+                    road = self.yaw_ref + math.pi / float(g('sim_yaw_scale'))
+                    delta = wrap(cand['th'] - road)
+                    self.slalom['th'] = wrap(road + max(-0.035, min(0.035, delta)))
             self.log(f'SLALOM: lane line fixed at s={self.s:.2f} m (first block s={s_first:.2f} m), '
                      f'followed to s={self.slalom["s_end"]:.2f} m')
 
@@ -410,6 +431,7 @@ class Mission(Node):
             self.light = list(m.data)
 
     def on_obs(self, m):
+        self.scan_no += 1
         d = m.data
         self.obs = [d[i:i + 4] for i in range(0, len(d) - 3, 8)]          # nearest point of a cluster
         self.obs_mid = [d[i + 4:i + 8] for i in range(0, len(d) - 7, 8)]   # both ends (a box face)
@@ -575,20 +597,18 @@ class Mission(Node):
         return best
 
     def marker_search(self):
-        """parking marker while the mission is already looking for it (parking stretch, blue
-        floor seen): anything box-sized and narrow at the marker's distance on the left.
-        Next to the box the lidar often shows only its near face (width ~0.05 m) and its
-        bearing passes 1.45 rad within half a metre, so the strict test of marker_cluster()
-        can hold for a single scan; that cost the parking in 2 of 4 laps."""
-        best = None
-        for (b, r, w, n), (b1, r1, b2, r2) in zip(self.obs, self.obs_mid):
-            if 0.70 <= b <= 1.75 and 0.55 <= r <= 1.15 and 0.03 < w < 0.32 and n >= 3:
-                xm = 0.5 * (r1 * math.cos(b1) + r2 * math.cos(b2))
-                if w < 0.10:
-                    xm += 0.06                     # near face only: the centre of the box is half its width further
-                if -0.10 <= xm <= 1.2 and (best is None or r < best[1]):
-                    best = (b, r, xm)
-        return best
+        """Project the midpoint of the visible lidar face onto the parking row."""
+        scale = float(self.gp('sim_yaw_scale'))
+        angle = wrap(self.yaw_un - self.park['yaw0']) * scale
+        candidates = []
+        for (_, r, w, n), (b1, r1, b2, r2) in zip(self.obs, self.obs_mid):
+            if n < 3 or not 0.03 < w < 0.32 or not 0.50 <= r <= 1.30:
+                continue
+            x = (r1 * math.cos(b1 + angle) + r2 * math.cos(b2 + angle)) / 2
+            y = (r1 * math.sin(b1 + angle) + r2 * math.sin(b2 + angle)) / 2
+            if -0.22 <= x <= 1.12 and 0.52 < y < 0.92:
+                candidates.append(x)
+        return candidates[0] if len(candidates) == 1 else None
 
     def nearest_block(self):
         """nearest narrow lidar cluster ahead of the axle (a construction block)."""
@@ -1051,7 +1071,13 @@ class Mission(Node):
                 self.blue_ref = ((self.odom[1], self.odom[2]), self.land[BLUE_X])
             marker = self.marker_cluster()
             if blue or marker is not None:
-                self.park = {'cls': []}
+                # The parking row is parallel to the start straight. One lap
+                # approach turns through 2*pi, a section start through zero.
+                scale = float(g('sim_yaw_scale'))
+                turns = round((self.yaw_un - self.yaw_ref) * scale / math.tau)
+                road = self.yaw_ref + turns * math.tau / scale
+                self.park = dict(cls=[], yaw0=road, yaw_in=road + math.pi / (2 * scale),
+                                 origin=self.odom, last_scan=self.scan_no, vote_t=0.)
                 self.log('PARK: parking entrance seen (%s)' % ('blue floor' if blue else 'marker'))
                 self.set_state('PARK_SEARCH')
                 self.stop()
@@ -1103,47 +1129,59 @@ class Mission(Node):
                 self.park['dbg_t'] = t
                 seen = ['%.2f/%.2f/%.2f/%d' % (b, r, w, n) for b, r, w, n in self.obs if b > 0.5]
                 self.log('PARK_SEARCH: lidar left, clusters b/r/w/n: ' + (' '.join(seen) or 'nothing'))
-            m = self.marker_search()
-            if m is not None:
-                self.park['cls'] = (self.park['cls'] + [m])[-3:]
-                if len(self.park['cls']) == 3:
-                    b = sum(c[0] for c in self.park['cls']) / 3.0
-                    r = sum(c[1] for c in self.park['cls']) / 3.0
-                    xm = sum(c[2] for c in self.park['cls']) / 3.0   # marker centre ahead of the robot, now
-                    # The marker stands in the centre of the occupied cell. The lane is
-                    # straight again right where the cells begin, so the first cell's
-                    # marker is right beside us and the second one a cell further.
-                    if xm < float(g('park_marker_split')):
-                        free, dxc = 2, float(g('park_cell_dx'))
-                        self.log(f'PARK: marker {xm:.2f} m ahead -> occupied cell 1, free cell 2')
-                    else:
-                        free, dxc = 1, -float(g('park_cell_dx'))
-                        self.log(f'PARK: marker {xm:.2f} m ahead -> occupied cell 2, free cell 1')
-                    self.park.update(free=free, dx=max(0.03, xm + dxc), p0=self.odom)
-                    self.set_state('PARK_ALIGN')
-                    return
-            else:
-                self.park['cls'] = []
-            if self.s > float(g('s_park')[1]):
+            # Lap progress is frozen in PARK_SEARCH. Add the displacement
+            # since leaving LANE so a later sighting has the same station.
+            station = self.s + self.dist_from(self.park['origin'])
+            # Pause on a candidate so the nearer bay is still reachable
+            # when three distinct lidar frames have arrived.
+            if self.scan_no != self.park['last_scan']:
+                self.park['last_scan'] = self.scan_no
+                x = self.marker_search()
+                if x is None or t - self.park['vote_t'] > 0.85:
+                    self.park['cls'] = []
+                if x is not None:
+                    self.park['vote_t'] = t
+                    votes = (self.park['cls'] + [station + x])[-3:]
+                    self.park['cls'] = votes
+                    if t - self.t_state < 3.:
+                        self.log(f'PARK: scan marker s={votes[-1]:.3f}, x={x:.3f}')
+                    choice = parking_choice(votes, float(g('park_split_s')), float(g('park_cell_dx')))
+                    if choice:
+                        free, target = choice
+                        dx = target - station
+                        if dx < -0.08:
+                            self.log('PARK: passed the free cell, skipping')
+                            self.park_done = True
+                            self.set_state('LANE')
+                            return
+                        self.log(f'PARK: marker station {sorted(votes)[1]:.2f} m -> '
+                                 f'occupied cell {3-free}, free cell {free}, align {dx:.2f} m')
+                        self.park.update(free=free, dx=max(0., dx), p0=self.odom)
+                        self.stop()
+                        self.set_state('PARK_ALIGN')
+                        return
+            if t - self.t_state < 0.6 or (self.park['cls'] and t - self.park['vote_t'] < 0.85):
+                self.stop()
+                return
+            if station > float(g('s_park')[1]):
                 self.log('PARK: no marker found, skipping')
                 self.park_done = True
                 self.set_state('LANE')
                 return
             self.lane_follow(float(g('v_parking')), float(g('park_lat_offset')))
         elif st == 'PARK_ALIGN':
-            if self.dist_from(self.park['p0']) >= self.park['dx']:
+            if self.front_blocked():
                 self.stop()
-                self.park['yaw0'] = self.yaw_un
-                self.set_state('PARK_SPIN_IN')
                 return
-            self.lane_follow(float(g('v_parking')), float(g('park_lat_offset')))
+            if self.drive_straight(self.park['dx'], float(g('v_parking')), self.park['yaw0']):
+                self.set_state('PARK_SPIN_IN')
         elif st == 'PARK_SPIN_IN':
-            if self.spin_until(self.park['yaw0'] + math.pi / 2, float(g('park_spin_rate'))):
+            if self.spin_until(self.park['yaw_in'], float(g('park_spin_rate'))):
                 self.park['p0'] = self.odom
                 self.set_state('PARK_IN')
         elif st == 'PARK_IN':
             if self.front_blocked() or self.drive_straight(float(g('park_enter_dist')), float(g('park_speed')),
-                                                           self.park['yaw0'] + math.pi / 2):
+                                                           self.park['yaw_in']):
                 self.log(f'PARK: in cell {self.park.get("free")}')
                 self.set_state('PARK_WAIT')
         elif st == 'PARK_WAIT':
@@ -1158,7 +1196,7 @@ class Mission(Node):
                 self.set_state('PARK_OUT')
         elif st == 'PARK_OUT':
             if self.drive_straight(float(g('park_exit_dist')), -float(g('park_speed')),
-                                   self.park['yaw0'] + math.pi / 2):
+                                   self.park['yaw_in']):
                 self.set_state('PARK_SPIN_OUT')
         elif st == 'PARK_SPIN_OUT':
             if self.spin_until(self.park['yaw0'], float(g('park_spin_rate'))):

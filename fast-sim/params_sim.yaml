@@ -58,6 +58,8 @@
     lane_gate_hold_s: 0.25
     park_speed: 0.14
     park_spin_rate: 0.68
+    park_split_s: 13.40
+    sim_yaw_scale: 1.125
     s_park:
     - 12.15
     - 14.0
