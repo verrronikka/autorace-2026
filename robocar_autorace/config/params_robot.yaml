@@ -1,0 +1,164 @@
+# Real robot profile (Orange Pi, ROS 2 Lyrical, robocar_runtime + ArduPilot Rover 4.7).
+#
+# Taken from the hand-over notes of the robot (01_Для_агента/CONTEXT.md, section 7):
+#   camera   /camera/image_raw + /camera/camera_info, 640x480, ~30 fps, camera_optical_frame
+#   lidar    /scan, laser_frame, ~10 Hz; TF base_link -> laser_frame (-0.130, 0, 0.114), yaw pi
+#   odometry /odom from robocar_runtime (ArduPilot EKF), 10 Hz
+#   drive    TwistStamped, frame_id=base_link, fresh stamp; the runtime is started with
+#            `ap_estimator_verified:=true`; its input is /cmd_vel (cmd_topic:=... if remapped)
+#   services /robocar/enable_control (SetBool), /robocar/check_ready (Trigger)
+#
+# Differences vs sim:
+#  * closed-loop speed (speed_loop): on the real drive the input is not the speed.
+#    Observed there: input 0.82 -> 0.04 m/s, input 1.0 -> up to 0.33 m/s, below ~0.8 the
+#    motors do not move at all. The mission steers the input until /odom shows the wanted
+#    speed. speed_u_bias / speed_u_max are first-run values: the first drive test
+#    (guide, step 3) prints the real input->speed table and they are set from it.
+#  * speeds: first-run values, about a quarter above the earlier careful ones (the course
+#    allows any reasonable command limits - install_robot.sh raises them in the runtime).
+#    The simulator runs v_max 0.40 / v_cruise 0.28 / v_accel 0.34 / w_max 1.8 and does the
+#    lap in 160 s: go there step by step once the first real laps are clean.
+#  * no camera effects node: the real camera already has glare, latency and noise.
+#  * camera: the measured profile of robot 07 is used (camera_model: fallback). The stock
+#    /camera/camera_info and the TF of the model were NOT calibrated for this camera.
+# Values marked TODO could not be taken from the notes -> промт_чатгипити.
+/perception:
+  ros__parameters:
+    image_topic: /camera/image_raw
+    info_topic: /camera/camera_info        # not used: camera_model is fallback
+    scan_topic: /scan
+    base_frame: base_footprint             # z = 0 is the floor here (base_link sits at the axle, 42.5 mm up)
+    camera_frame: camera_optical_frame     # not used: camera_model is fallback
+    debug: true
+    debug_rate: 3.0
+    beam_mode: red                         # TODO colour of the real barrier beam
+    # Robot 07, measured 21.12.2026 (hand-over: camera07.json, CALIBRATION07.txt):
+    #   intrinsics for 640x480: fx=256.64 fy=256.80 cx=307.81 cy=213.58, radial k1=-0.0285 k2=+0.0737
+    #   optical centre 43 mm ahead of the axle, 97.3 mm above the floor, 0.97 deg down
+    #   (roll 0.8 deg is not modelled), lateral offset from the model
+    camera_model: fallback
+    fallback_camera_k: [256.6376, 256.7958, 307.8138, 213.5759]
+    fallback_camera_d: [-0.0284638, 0.0736819]
+    fallback_camera_xyz: [0.0373, -0.0119, 0.0896]
+    fallback_camera_rpy: [-0.01615, 0.05866, -0.02742]
+    fallback_hfov: 2.0071                  # only without fallback_camera_k
+    fallback_scan_xyz: [-0.13, 0.0, 0.1135]
+    fallback_scan_yaw: 3.14159265
+    # From the real photos (21.12, real_photo_robot07/): the camera image is 640x480, the
+    # lamps of the traffic light are small LED dots -> work at full resolution (the
+    # simulator uses 0.5); the dark navy mats of the start/finish zone must not pass for
+    # the blue of the blocks / parking floor; the lamp is looked for a little below the
+    # horizon as well. To be checked on the frames of the first run.
+    downscale: 1.0
+    blue_s: 0.55
+    blue_v: 0.30
+    light_below_frac: 0.06
+    y_s: 0.32
+    light_s: 0.20
+    light_v: 0.54
+    small_led_mode: true
+    led_roi: [0.04, 0.26, 0.39, 0.49]      # lamp to the left of the start lane
+    led_min_peak: 0.80
+    led_min_dark: 0.40
+    light_frames: 3
+    light_min_area: 4
+    light_area_ref: 8.0
+    paired_edges: false
+    paired_correction_limit: 0.035
+    # Real barrier shield: red-white striped panel on a lever (raised by the judge).
+    barrier_shield_on: true
+    barrier_shield_area_min: 150.0
+    barrier_shield_wh_min: 20.0
+    barrier_shield_wh_max: 130.0
+    barrier_shield_aspect: [0.35, 1.8]
+    barrier_shield_fill: [0.2, 0.8]
+    barrier_shield_x_frac: [0.18, 0.98]
+    barrier_shield_red_h: 9.0
+    barrier_shield_red_s: 0.42
+    barrier_shield_red_v: 0.30
+    barrier_shield_bright_v: 0.50
+    barrier_shield_bright_frac: 0.10
+    barrier_shield_stripes_min: 4
+    barrier_shield_height_m: 0.18
+    # one-boundary curvature: allow real bends up to kappa~2, ramp frame-to-frame
+    one_edge_k_max: 2.0
+    one_edge_k_step: 0.20
+
+/mission:
+  ros__parameters:
+    cmd_topic: /cmd_vel                    # the runtime's own input (launch argument cmd_topic:=... to change)
+    odom_topic: /odom
+    start_mode: auto
+    autostart_delay_s: 10.0
+    speed_loop: 1
+    speed_kp: 0.8
+    speed_ki: 0.6
+    speed_u_bias: 0.0                      # feed-forward offset (m/s); 0 = direct desired speed
+    speed_u_gain: 1.0                      # desired-speed feed-forward gain
+    speed_u_max: 1.0
+    speed_u_int_limit: 0.50                # PI trim range for motor dead band
+    speed_meas_dt: 0.22
+    v_max: 0.30
+    w_max: 1.0
+    a_lat: 0.18
+    v_cruise: 0.14
+    v_zigzag: 0.11
+    v_blocks: 0.09
+    v_hairpin: 0.10
+    v_hairpin2: 0.09
+    v_parking: 0.06
+    v_barrier: 0.07
+    v_bar_approach: 0.12
+    v_finish: 0.10
+    v_accel: 0.22               # the acceleration straight: 2.64 m to the braking zone in ~8 s (12 s gives +2 points)
+    slalom_straight_s: 0.10
+    look_max: 0.50
+    look_min: 0.25
+    brake_target_s: 2.80
+    brake_dec: 0.40
+    brake_hold_s: 1.3
+    park_enabled: true
+    park_spin_rate: 0.45
+    park_speed: 0.07
+    # construction blocks: the robot's centre passes each block this far from its centre
+    # (the place of a block is measured by the lidar); slalom_on 0 = the camera lane is
+    # used through the blocks as well
+    block_pass_dist: 0.24
+    slalom_on: 1
+    block_lidar_priority: true
+    # barrier: the judge raises the red-white shield manually; wait until it is gone.
+    # Never drive through a closed or never-seen barrier (barrier_unseen_pass=false).
+    barrier_open_confirm_s: 0.40
+    barrier_unseen_pass: false
+    barrier_unseen_wait_s: 6.0
+    barrier_wait_min_s: 1.5
+    barrier_wait_max_s: 30.0
+    # close-obstacle corridor (half-width + lidar cluster half-width) and stall guard
+    emergency_range: 0.20
+    emergency_half_width: 0.15
+    stall_s: 1.5
+    stall_v_meas: 0.015
+    # a measured lane is used only if it agrees, carried along the odometry, with the lane
+    # seen lane_gate_lag_s ago (the lane does not move in the world)
+    lane_gate_psi: 0.90
+    lane_gate_e: 0.50
+    lane_gate_lag_s: 0.3
+    lane_gate_hold_s: 0.25
+    # lane lost for good: up to N steps back (m) while turning towards the lane last seen,
+    # a pause after each; 0 tries = the robot just stands
+    recover_tries: 3
+    recover_back_m: 0.20
+    recover_speed: 0.05
+    recover_turn: 0.25
+
+/recorder:
+  ros__parameters:
+    image_topic: /perception/debug_image
+    fallback_image_topic: /camera/image_raw
+    odom_topic: /odom
+    out_dir: ~/autorace_runs
+    fps: 12.0
+    bird_ppm: 120.0
+    start_pose: [-1.525, -1.69, 0.0]
+    robot_size: [0.297, 0.216]
+    robot_center_offset: -0.0825

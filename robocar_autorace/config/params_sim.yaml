@@ -1,0 +1,97 @@
+# Simulation profile: AutoRace 2026 world in Gazebo.
+#
+# Station windows `s_*` are arc lengths along the lane centre (m) from the
+# start line, taken from config/track2026.yaml in robocar_gazebo (lap ~20.5 m):
+#   braking zone 2.54-2.90 | bumps 4.6/5.2 | zigzag 7.2-8.5 | construction blocks
+#   9.1/9.6/10.1 | hairpin 1 at 11.4 | parking cells 12.4-13.5 | hairpin 2 at 15.3 |
+#   stop bar 17.66 | finish (checker band) ~20.0
+/perception:
+  ros__parameters:
+    image_topic: /camera/image_raw
+    info_topic: /camera/camera_info
+    scan_topic: /scan
+    base_frame: base_footprint
+    camera_frame: camera_optical_frame
+    debug: true
+    debug_rate: 4.0
+    bev_x0: 0.13
+    bev_x1: 1.15
+    bev_half_y: 0.55
+    bev_ppm: 400.0
+    row_x_min: 0.30
+    row_x_max: 1.00
+    land_x_min: 0.20
+    fallback_camera_xyz: [0.065, -0.00567, 0.103]
+    fallback_camera_rpy: [0.0, 0.20, 0.0]
+    fallback_hfov: 2.0071
+    fallback_scan_xyz: [-0.13, 0.0, 0.1135]
+    fallback_scan_yaw: 3.14159265
+    beam_mode: red
+
+/mission:
+  ros__parameters:
+    cmd_topic: /cmd_vel
+    odom_topic: /odom
+    start_mode: auto
+    autostart_delay_s: 3.0
+    v_max: 0.40
+    w_max: 1.8
+    a_lat: 0.30
+    v_cruise: 0.28
+    v_zigzag: 0.17
+    v_blocks: 0.12
+    v_hairpin: 0.17
+    v_hairpin2: 0.14
+    v_parking: 0.10
+    v_barrier: 0.12
+    v_bar_approach: 0.18
+    v_finish: 0.18
+    v_accel: 0.34
+    brake_target_s: 2.80
+    brake_dec: 0.55
+    brake_hold_s: 1.3
+    park_enabled: true
+
+/sim_adapter:
+  ros__parameters:
+    cmd_in: /cmd_vel
+    cmd_out: /sim/cmd_vel
+    v_max: 0.40
+    w_max: 1.8
+    max_stamp_age: 0.30
+    control_latency_s: 0.0
+    auto_enable: true
+
+/camera_effects:
+  ros__parameters:
+    enabled: true
+    in_topic: /camera/image_raw_clean
+    out_topic: /camera/image_raw
+    latency_mean_s: 0.045
+    latency_std_s: 0.015
+    latency_spike_prob: 0.03
+    latency_spike_s: 0.16
+    glare_prob: 0.25
+    person_period_s: 18.0
+
+/sim_judge:
+  ros__parameters:
+    world: autorace2026
+    hold_min_s: 2.5
+    hold_max_s: 6.0
+    barrier_delay_s: 3.5
+    occupied_cell: left
+    blocks: alt
+    seed: -1
+
+/recorder:
+  ros__parameters:
+    image_topic: /perception/debug_image
+    fallback_image_topic: /camera/image_raw
+    odom_topic: /odom
+    out_dir: ~/autorace_runs
+    fps: 15.0
+    bird_ppm: 120.0
+    start_pose: [-1.525, -1.69, 0.0]
+    robot_size: [0.297, 0.216]
+    robot_center_offset: -0.0825
