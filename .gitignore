@@ -40,3 +40,6 @@ __pycache__/
 build/
 install/
 log/
+
+# Local hand-over data from another robot (not part of this repo)
+gitignoreit/

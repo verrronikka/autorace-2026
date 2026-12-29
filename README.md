@@ -11,6 +11,8 @@
 - `robot_description` — Xacro/URDF дифференциального `robocar` (`urdf/robocar.urdf.xacro`, `config/robocar_params.yaml`) с моделью камеры, RPLIDAR C1 (на высоте `156 мм`), IMU и дифференциального привода.
 - `robot_bringup` — мир Gazebo `autorace_2026.sdf`, меши трассы и неровностей `620 × 75 × 12,5 мм`, конфигурация `ros_gz_bridge`, launch `autorace_2026.launch.py` и профиль RViz2.
 - `referee_console` — адаптер `/cmd_vel` (`TwistStamped` → `Twist` с watchdog `0,35 с`) и пульт трассы `sim_track_control` (светофор, шлагбаум, случайная расстановка блоков и парковки).
+- `robocar_autorace` — рабочий пайплайн робота: `perception.py` (камера + лидар + BEV), `mission.py` (конечный автомат круга), `recorder.py`, а также симуляторные адаптеры и `config/params_robot.yaml`.
+- `robot_tools` — скрипты запуска и обслуживания Orange Pi: `up_stack.sh`, `run_mission.sh`, веб-пульт (`live_view.py`, `web_control.py`, `web_ui.py`, `web_robot.py`), `blackbox.py`, `stop_robot.py` и диагностика.
 
 ## Сборка и запуск (ROS 2 Lyrical + Gazebo Jetty)
 

@@ -1,0 +1,447 @@
+# Real robot profile (Orange Pi, ROS 2 Lyrical, robocar_runtime + ArduPilot Rover 4.7).
+#
+# Taken from the hand-over notes of the robot (01_Для_агента/CONTEXT.md, section 7):
+#   camera   /camera/image_raw + /camera/camera_info, 640x480, ~30 fps, camera_optical_frame
+#   lidar    /scan, laser_frame, ~10 Hz; TF base_link -> laser_frame (-0.130, 0, 0.114), yaw pi
+#   odometry /odom from robocar_runtime (ArduPilot EKF), 10 Hz
+#   drive    TwistStamped, frame_id=base_link, fresh stamp; the runtime is started with
+#            `ap_estimator_verified:=true`; its input is /cmd_vel (cmd_topic:=... if remapped)
+#   services /robocar/enable_control (SetBool), /robocar/check_ready (Trigger)
+#
+# Differences vs sim:
+#  * closed-loop speed (speed_loop): on the real drive the input is not the speed.
+#    Observed there: input 0.82 -> 0.04 m/s, input 1.0 -> up to 0.33 m/s, below ~0.8 the
+#    motors do not move at all. The mission steers the input until /odom shows the wanted
+#    speed. speed_u_bias / speed_u_max are first-run values: the first drive test
+#    (guide, step 3) prints the real input->speed table and they are set from it.
+#  * speeds: first-run values, about a quarter above the earlier careful ones (the course
+#    allows any reasonable command limits - install_robot.sh raises them in the runtime).
+#    The simulator runs v_max 0.40 / v_cruise 0.28 / v_accel 0.34 / w_max 1.8 and does the
+#    lap in 160 s: go there step by step once the first real laps are clean.
+#  * no camera effects node: the real camera already has glare, latency and noise.
+#  * camera: the measured profile of robot 07 is used (camera_model: fallback). The stock
+#    /camera/camera_info and the TF of the model were NOT calibrated for this camera.
+# Values marked TODO could not be taken from the notes -> промт_чатгипити.
+/perception:
+  ros__parameters:
+    image_topic: /camera/image_raw
+    info_topic: /camera/camera_info        # not used: camera_model is fallback
+    scan_topic: /scan
+    base_frame: base_footprint             # z = 0 is the floor here (base_link sits at the axle, 42.5 mm up)
+    camera_frame: camera_optical_frame     # not used: camera_model is fallback
+    debug: true
+    debug_rate: 3.0
+    beam_mode: red                         # TODO colour of the real barrier beam
+    # Robot 07, measured 21.12.2026 (hand-over: camera07.json, CALIBRATION07.txt):
+    #   intrinsics for 640x480: fx=256.64 fy=256.80 cx=307.81 cy=213.58, radial k1=-0.0285 k2=+0.0737
+    #   optical centre 43 mm ahead of the axle, 97.3 mm above the floor, 0.97 deg down
+    #   (roll 0.8 deg is not modelled), lateral offset from the model
+    camera_model: fallback
+    fallback_camera_k: [256.6376, 256.7958, 307.8138, 213.5759]
+    fallback_camera_d: [-0.0284638, 0.0736819]
+    fallback_camera_xyz: [0.0373, -0.0119, 0.0896]
+    fallback_camera_rpy: [-0.01615, 0.05866, -0.02742]
+    fallback_hfov: 2.0071                  # only without fallback_camera_k
+    fallback_scan_xyz: [-0.13, 0.0, 0.1135]
+    # Lidar mount is reversed for the mission frame: laser 0 deg points FORWARD (white
+    # block 0.8 m straight ahead lands at laser 0 deg; run 110013 and the 28.12 test).
+    # The mount cannot be changed physically, so the yaw is forced here (TF is absent).
+    fallback_scan_yaw: 0.0
+    scan_yaw_force: 0.0
+    # From the real photos (21.12, real_photo_robot07/): the camera image is 640x480, the
+    # lamps of the traffic light are small LED dots -> work at full resolution (the
+    # simulator uses 0.5); the dark navy mats of the start/finish zone must not pass for
+    # the blue of the blocks / parking floor; the lamp is looked for a little below the
+    # horizon as well. To be checked on the frames of the first run.
+    downscale: 1.0
+    blue_s: 0.55
+    blue_v: 0.30
+    light_below_frac: 0.06
+    y_s: 0.32
+    # Lane width is physical; keep it stable under poor lighting. The damping
+    # logic is adopted from the other agent, but the allowed band stays matched
+    # to OUR camera extrinsics: at the start mat our IPM measures 0.44-0.59 m,
+    # so the narrower 0.52..0.72 band rejected valid start frames.
+    lane_width_nominal: 0.65
+    lane_width_min: 0.40
+    lane_width_max: 0.75
+    light_s: 0.20
+    # The bright pale blue start mat glares to V~0.60-0.75 with low saturation;
+    # at 0.54 it was classified as "light" (white floor) -> the road mask had
+    # giant holes and the lane flickered / vanished (runs 121635, live check).
+    # 0.74 keeps the mat as road while white tape/floor (>0.80) stays light.
+    light_v: 0.74
+    small_led_mode: true
+    led_roi: [0.04, 0.26, 0.39, 0.49]      # lamp to the left of the start lane
+    led_min_peak: 0.80
+    led_min_dark: 0.40
+    # patch70: 2 frames instead of 3 cuts green-confirm latency (~0.14 s)
+    light_frames: 2
+    light_min_area: 4
+    light_area_ref: 8.0
+    hold_frames: 10
+    stripe_min_m: 0.012
+    stripe_max_m: 0.090
+    stripe_support_m: 0.06
+    stripe_contrast: 0.10
+    # white transverse paint (stop bar / floor stripes) is surface, not a lane edge
+    transverse_markings_on: true
+    yellow_solid_on: true
+    yellow_min_len_m: 0.10
+    yellow_max_thick_m: 0.09
+    stopcell_on: true
+    stopcell_min_w_m: 0.12
+    stopcell_max_h_m: 0.10
+    stopcell_min_parts: 2
+    stopcell_half_y_m: 0.45
+    transverse_min_w_m: 0.16
+    transverse_max_d_m: 0.08
+    paired_edges: false
+    paired_correction_limit: 0.035
+    # checker band must repeat over consecutive BEV rows and have physical depth
+    checker_min_rows: 8
+    checker_min_depth_m: 0.030
+    # checker is black-and-white: neutral dark cells on both halves of the band
+    checker_dark_s: 0.45
+    checker_dark_v: 0.42
+    checker_dark_frac: 0.08
+    # calibrated two-row finish checker (28.12.2026, 0.77 m frames)
+    finish_checker_on: true
+    finish_checker_min_count: 29
+    finish_checker_min_span_m: 0.20
+    finish_checker_contrast: 38.0
+    finish_checker_prod: 1100.0
+    # patch75: classify the finish band as a staggered two-row grid of compact
+    # white squares with dark road just outside the band (not any contrast stripe)
+    finish_grid_min_cells: 4
+    finish_grid_cell_min_m: 0.025
+    finish_grid_cell_max_m: 0.120
+    finish_grid_gap_cols: 4
+    finish_grid_out_rows: 4
+    finish_grid_out_contrast: 25.0
+    finish_grid_out_frac: 0.60
+    finish_grid_min_span_m: 0.24
+    # patch64: confirmed checker band masked as lane surface (m)
+    finish_mask_margin_m: 0.05
+    finish_mask_depth_m: 0.11
+    checker_side_frac: 0.08
+    # Real barrier shield: red-white striped panel on a lever (raised by the judge).
+    barrier_shield_on: true
+    barrier_shield_y_min: 20.0
+    barrier_shield_y_max: 300.0
+    barrier_shield_area_min: 100.0
+    barrier_shield_area_max: 40000.0
+    barrier_shield_wh_min: 8.0
+    barrier_shield_wh_max: 220.0
+    barrier_shield_aspect: [0.35, 1.25]
+    barrier_shield_fill: [0.15, 0.65]
+    barrier_shield_x_frac: [0.18, 0.99]
+    barrier_shield_red_h: 9.0
+    barrier_shield_red_s: 0.42
+    barrier_shield_red_v: 0.30
+    barrier_shield_white_s: 0.30
+    barrier_shield_white_v: 0.62
+    barrier_shield_bright_frac: 0.20
+    barrier_shield_bright_frac_max: 0.60
+    barrier_shield_stripes_min: 4
+    barrier_shield_min_parts: 3
+    # like the traffic light: 2 consecutive raw frames confirm the panel; a 0.45 s
+    # hold bridges missed frames without counting the shield as raised
+    barrier_shield_frames: 2
+    barrier_shield_hold_s: 0.45
+    barrier_shield_height_m: 0.18
+    barrier_lane_margin: 0.05
+    barrier_lane_fallback_half: 0.35
+    # one-boundary curvature: limited so a single tape cannot invent a tight turn
+    one_edge_k_max: 0.80
+    one_edge_k_step: 0.12
+
+/mission:
+  ros__parameters:
+    cmd_topic: /cmd_vel                    # the runtime's own input (launch argument cmd_topic:=... to change)
+    odom_topic: /odom
+    start_mode: service
+    autostart_delay_s: 10.0
+    # E3 obstacle test: panel START enters LANE directly before the construction
+    # blocks (web_robot resets s_start, so this is a separate parameter)
+    test_start_lane: false
+    test_start_s: 7.8
+    test_start_e_clip: 0.25
+    speed_loop: 1
+    speed_kp: 0.8
+    speed_ki: 0.6
+    speed_u_bias: 0.0                      # feed-forward offset (m/s); 0 = direct desired speed
+    speed_u_gain: 1.0                      # desired-speed feed-forward gain
+    speed_u_max: 1.0
+    speed_u_int_limit: 0.50                # PI trim range for motor dead band
+    speed_meas_dt: 0.22
+    v_max: 0.36
+    w_max: 1.0
+    a_lat: 0.24
+    v_cruise: 0.20
+    v_zigzag: 0.15
+    v_blocks: 0.13
+    v_hairpin: 0.14
+    v_hairpin2: 0.12
+    v_parking: 0.06
+    v_barrier: 0.10
+    v_bar_approach: 0.16
+    v_finish: 0.14
+    green_confirm_s: 0.05       # 1 tick after a confirmed green; never start on red
+    v_accel: 0.34               # start straight: faster launch so the green zone is passed well under 12 s
+    accel_speed_bias: 0.45      # extra drive feed-forward only during ACCEL (dead-band launch)
+    slalom_straight_s: 0.10
+    # extend the fixed slalom line well past the last confirmed block so later
+    # blocks (third block ~10.7 m) stay inside block_profile instead of HELD
+    slalom_end_margin: 1.55
+    # heading tolerance for fixing the slalom line (0.35 delayed the fix to 0.3 m
+    # from the first block; 1.4 rad was the spun-robot case that must be rejected)
+    slalom_heading_tol: 0.90
+    # longer look-ahead sees the entering bend earlier (from other agent's lap)
+    look_x0: 0.26
+    look_k: 1.15
+    look_max: 0.70
+    look_min: 0.25
+    brake_target_s: 2.80
+    brake_dec: 0.55
+    # stop inside the yellow cell and hold 1 s AFTER the robot has really stopped
+    brake_hold_s: 0.5
+    brake_lead_m: 0.30
+    brake_brake_speed: 0.20
+    brake_stop_v: 0.025
+    brake_stop_frames: 2
+    brake_max_s: 5.0
+    brake_use_cam: true
+    brake_cam_offset_m: 0.08
+    brake_cam_tolerance_m: 0.60
+    park_enabled: false
+    park_spin_rate: 0.45
+    park_speed: 0.07
+    # construction blocks: the robot's centre passes each block this far from its centre
+    # (the place of a block is measured by the lidar); slalom_on 0 = the camera lane is
+    # used through the blocks as well
+    block_pass_dist: 0.34
+    block_min_width: 0.06
+    block_min_points: 4
+    block_effective_width_min: 0.18
+    block_half_width: 0.095
+    block_merge_ds: 0.12
+    block_merge_deta: 0.08
+    block_merge_dist: 0.14
+    block_row_tol: 0.36
+    # parking obstacle is much wider than the 18 cm slalom boxes: keep wide
+    # clusters that overlap the lane corridor too (WIDE was ignored before)
+    block_max_width: 0.75
+    slalom_stall_s: 1.5
+    robot_length: 0.30
+    slalom_on: 0
+    block_lidar_priority: true
+    blocks_on: 1
+    # barrier: the judge raises the red-white striped shield manually; wait until it is gone.
+    # Wait only while the striped panel is actually recognised (confirmed over frames,
+    # never any red object). If no shield is seen at the stop bar after the settle time,
+    # treat the barrier as open and pass. barrier_on=false skips the stop bar station for
+    # a pure lane finish, but a recognised closed shield still stops the robot (guard).
+    barrier_on: false
+    # finish tracker: confirmed checker band must approach to near and be crossed
+    finish_confirm_frames: 3
+    # patch47: detector reports the band at x~1.05 m when the robot is 0.77 m
+    # from the finish centre (IPM scale); start the short roll-out at 0.55 and
+    # drive 0.65 m so the robot stops on the green floor after the checkers.
+    finish_near_m: 0.55
+    finish_lost_s: 0.8
+    finish_after_m: 0.65
+    finish_done_timeout_s: 8.0
+    finish_odom_fallback_s: 25.0
+    finish_min_s: 20.5
+    finish_max_s: 27.0
+    # patch47: camera-only finish; no odometry/map finish fallback
+    finish_fallback_odom: false
+    finish_min_first_m: 0.70
+    finish_track_min_s: 1.0
+    finish_solid_age_s: 2.5
+    finish_abandon_s: 1.2
+    # patch67: consecutive band frames before FINISH; reacquire wait in FINISH
+    finish_enter_frames: 2
+    finish_reacquire_s: 4.0
+    # patch73: candidate must persist and close in before LANE -> FINISH
+    # (single-edge lane allowed; false checker-like paint is short-lived/static)
+    finish_verify_frames: 3
+    finish_verify_min_s: 0.45
+    finish_verify_close_m: 0.05
+    finish_verify_gap_s: 0.30
+    finish_verify_jump_m: 0.45
+    # patch64: drive across the checker band by its centre/normal, hold heading
+    finish_w_max: 0.40
+    finish_heading_gain: 0.9
+    finish_aim_gain: 0.8
+    finish_slope_deadband: 0.08
+    finish_min_time_s: 60.0
+    use_outer_rim_arc: false
+    # start steers on the camera lane centre; missing visual lane slows/holds
+    start_follow_cam: true
+    start_lane_min_conf: 0.35
+    start_lane_max_age_s: 0.8
+    start_lane_hold_speed: 0.05
+    start_lane_lost_stop_s: 1.5
+    # predicted/carried lane in ACCEL (q 0.3..0.5): keep steering at this speed
+    start_lane_soft_speed: 0.16
+    start_lane_never_seen_stop_s: 1.5
+    accel_steer_limit: 0.30
+    # one lane boundary only: beyond these it is a phantom (run 110013), steering capped
+    phantom_e_max: 0.40
+    phantom_k_max: 9.0
+    phantom_w_cap: 0.10
+    # a one-edge bend with the same edge/sign for this long is real: follow it at
+    # normal lane speed instead of capping steering to 0.10 rad/s and crawling
+    single_bend_confirm_s: 0.40
+    single_bend_gap_s: 0.80
+    single_bend_k_max: 0.95
+    # patch74: bounded cross-track/heading assist on a saturated single-edge
+    # or carried bend (global one-edge curvature limits stay at 0.80)
+    turn_assist_k_on: 0.75
+    turn_assist_e_gain: 0.45
+    turn_assist_psi_gain: 0.35
+    turn_assist_w_max: 0.20
+    # centre on e/psi only at launch; a single-edge false curve must not swerve
+    start_use_curvature: false
+    start_e_clip: 0.15
+    # yellow-cell stop needs camera evidence (yellow zone or recent both-edge lane)
+    brake_require_vision: true
+    brake_visual_max_age_s: 2.0
+    brake_visual_max_e: 0.12
+    brake_confirm_timeout_s: 3.0
+    brake_wait_speed: 0.08
+    # lane search / reacquisition needs a solid lane for several frames
+    search_solid_frames: 6
+    lane_confirm_frames: 3
+    lane_search_speed: 0.0
+    lane_search_rate: 0.0
+    lane_lost_confirm_s: 0.35
+    lane_search_turn_timeout_s: 15.0
+    lane_search_stall_s: 3.0
+    top_road_guard_on: false
+    lane_search_pre_k_turn_rad: 0.60
+    lane_search_bias: 0.72
+    lane_search_psi_min: 0.15
+    after_stop_clear_m: 0.35
+    after_stop_timeout_s: 3.5
+    barrier_open_confirm_s: 0.40
+    barrier_unseen_pass: true
+    barrier_unseen_wait_s: 2.0
+    barrier_wait_min_s: 1.5
+    barrier_wait_max_s: 30.0
+    barrier_pass_dist: 0.90
+    barrier_guard_range: 1.0
+    # close-obstacle corridor (half-width + lidar cluster half-width) and stall guard
+    emergency_range: 0.20
+    emergency_half_width: 0.15
+    emergency_min_width: 0.04
+    # a speed bump can stop the wheels briefly: boost target and only declare STALL
+    # after a much longer blocked time
+    stall_s: 4.5
+    stall_v_meas: 0.015
+    # STALL / blocked way: never drop to IDLE forever. Wait briefly for a movable
+    # obstacle to clear; a recognised barrier shield is waited out (no bypass);
+    # any other obstacle is passed after backing off a little.
+    obstacle_wait_s: 0.40
+    obstacle_avoid_on: true
+    obstacle_offset: 0.28
+    obstacle_back_m: 0.16
+    obstacle_back_speed: 0.08
+    obstacle_back_max_s: 3.0
+    # patch49: smooth conditional reverse until a stable pass side exists;
+    # hold + flag if several tenths of a metre of reverse do not resolve it
+    avoid_reverse_on: true
+    # patch56: pass offset capped at 0.15 m (keeps lane boundaries in camera view),
+    # offset change limited per tick, no lane-search turn while a block is near.
+    avoid_offset_max: 0.15
+    # patch58: pass offset = max-min clearance to all blocks (no side rules)
+    avoid_clearance_on: true
+    # patch59: pass through the gap measured beside the box; false = old eta/offset logic
+    avoid_direct_on: true
+    avoid_offset_rate: 0.008
+    # patch54: when the turn in place is not possible, drive forward at crawl
+    # speed with the lateral pass offset (away from the block) instead of waiting.
+    avoid_forward_bypass: true
+    avoid_forward_speed: 0.08
+    avoid_reverse_close_m: 0.42
+    avoid_reverse_speed: 0.07
+    avoid_reverse_max_m: 0.50
+    avoid_reverse_max_s: 6.0
+    avoid_reverse_settle_s: 0.15
+    avoid_side_confirm_s: 0.50
+    avoid_side_hyst: 0.10
+    avoid_reverse_rear_margin: 0.05
+    avoid_reverse_lost_confirm_s: 0.40
+    avoid_reverse_stall_s: 1.20
+    avoid_reverse_min_progress_m: 0.02
+    avoid_reverse_min_back_m: 0.10
+    avoid_scan_max_age_s: 0.25
+    # patch51: turn in place when close to a block / no clear pass side
+    avoid_pivot_on: false
+    avoid_pivot_angle: 0.65
+    avoid_pivot_rate: 0.55
+    avoid_pivot_max_s: 3.0
+    avoid_pivot_stall_s: 0.80
+    avoid_pivot_min_progress: 0.15
+    avoid_pivot_clearance_m: 0.23
+    avoid_pivot_max_yaw_rate: 2.5
+    obstacle_detour_timeout_s: 15.0
+    # second patch: plan the detour early from the measured block centre and
+    # smoothed lidar width; offset = block half-width + robot half-width + margin,
+    # clamped inside the lane; HELD remains the fallback when already stuck.
+    obstacle_plan_on: false
+    obstacle_plan_x_min: 0.25
+    obstacle_plan_range: 0.95
+    obstacle_min_width: 0.035
+    obstacle_max_width: 0.45
+    obstacle_width_min: 0.12
+    obstacle_width_max: 0.26
+    obstacle_width_default: 0.18
+    obstacle_width_alpha: 0.35
+    obstacle_off_alpha: 0.30
+    robot_half_width: 0.11
+    obstacle_margin: 0.02
+    obstacle_lane_margin: 0.025
+    obstacle_max_offset: 0.22
+    obstacle_lane_width_fallback: 0.75
+    # lane gating for lidar obstacles (barrier stand / wooden leg beside the lane)
+    obstacle_lane_gate_on: true
+    obstacle_lane_gate_margin: 0.02
+    obstacle_lane_gate_age_s: 2.0
+    obstacle_lane_gate_max_e: 0.45
+    held_loop_limit: 4
+    bump_boost_speed: 0.20
+    bump_boost_delay_s: 0.35
+    # a measured lane is used only if it agrees, carried along the odometry, with the lane
+    # seen lane_gate_lag_s ago (the lane does not move in the world)
+    lane_gate_psi: 0.55
+    lane_gate_e: 0.20
+    lane_gate_lag_s: 0.3
+    lane_gate_hold_s: 0.35
+    # lane lost for good: no auto recovery (safety), but do not stop on a brief
+    # gate rejection while the raw lane is still visible
+    recover_tries: 0
+    lane_lost_slow_s: 0.40
+    lane_lost_stop_s: 3.20
+    # short camera dropouts: steer on odometry-carried lane at this desired speed
+    # (was a 0.07 m/s crawl that dead-banded to a stop) and carry the lane for
+    # up to lane_hold_max_s
+    lane_hold_speed: 0.12
+    lane_hold_max_s: 2.50
+    recover_back_m: 0.20
+    recover_speed: 0.05
+    recover_turn: 0.25
+
+/recorder:
+  ros__parameters:
+    image_topic: /perception/debug_image
+    fallback_image_topic: /camera/image_raw
+    odom_topic: /odom
+    out_dir: ~/autorace_runs
+    fps: 12.0
+    bird_ppm: 120.0
+    start_pose: [-1.525, -1.69, 0.0]
+    robot_size: [0.297, 0.216]
+    robot_center_offset: -0.0825
